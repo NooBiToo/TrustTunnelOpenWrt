@@ -49,7 +49,7 @@ listopt endpoint dns_upstream
 # early_ack … tcp_send_buf — настройки самого клиента (появились в нём в
 # 1.0.63 и 1.1.5), gen-config переносит их в client.toml как есть.
 for o in mtu table fwmark blackhole_on_down include_router_traffic \
-		intercept_dns list_dns list_resolver list_doh_url list_doh_port \
+		intercept_dns list_dns list_resolver list_doh_url list_doh_url_backup list_doh_port \
 		doh_network lan_devices early_ack preresolve preresolve_max \
 		scannable_ports tcp_recv_buf tcp_send_buf; do
 	scalar network "$o"

@@ -483,14 +483,30 @@ doh_takeover_apply() {
 	# запросов: dnsmasq держит все бездоменные server= в одном пуле. Заодно
 	# сохраняется двойное плечо их дизайна: два процесса, два порта, два
 	# разных bootstrap_dns, которые мы не трогаем.
+	#
+	# Резервный DoH-адрес достаётся ВТОРОМУ и последующим инстансам, а основной —
+	# первому. Так два плеча штатного прокси перестают дублировать друг друга:
+	# dnsmasq держит оба server= в одном пуле и при отказе одного продолжает
+	# отвечать через другой. Без резервного адреса все получают основной, как
+	# раньше. Если инстанс один (мы создали его сами), резервному некуда лечь,
+	# и он просто не применяется.
+	_burl=$(rec_get network.list_doh_url_backup)
+	[ -n "$_burl" ] || _burl="$_url"
+	_i=0
 	for _s in $(doh_sections); do
-		uci set "https-dns-proxy.$_s.resolver_url=$_url"
+		if [ "$_i" = "0" ]; then
+			uci set "https-dns-proxy.$_s.resolver_url=$_url"
+		else
+			uci set "https-dns-proxy.$_s.resolver_url=$_burl"
+		fi
+		_i=$((_i + 1))
 	done
-	# Строка applied перезаписывается, а не дописывается: по ней при возврате
-	# отличают наше значение от чужой правки, и вторая строка сделала бы сверку
-	# неоднозначной.
-	awk -F'\t' '$1 != "applied"' "$DOH_STATE" > "$DOH_STATE.tmp"
+	# Строки applied и appliedb перезаписываются, а не дописываются: по ним при
+	# возврате отличают наше значение от чужой правки, и вторая строка сделала бы
+	# сверку неоднозначной.
+	awk -F'\t' '$1 != "applied" && $1 != "appliedb"' "$DOH_STATE" > "$DOH_STATE.tmp"
 	printf 'applied\t%s\n' "$_url" >> "$DOH_STATE.tmp"
+	printf 'appliedb\t%s\n' "$_burl" >> "$DOH_STATE.tmp"
 	mv "$DOH_STATE.tmp" "$DOH_STATE"
 	uci commit https-dns-proxy
 
@@ -524,10 +540,18 @@ doh_takeover_release() {
 	# на этот момент устарел, и восстановить его значило бы затереть осознанную
 	# чужую правку.
 	_applied=$(awk -F'\t' '$1 == "applied" { print $2; exit }' "$DOH_STATE")
+	# Состояние, записанное версией без резервного адреса, строки appliedb не
+	# содержит: тогда все секции сверяются с основным значением, как раньше.
+	_appliedb=$(awk -F'\t' '$1 == "appliedb" { print $2; exit }' "$DOH_STATE")
+	[ -n "$_appliedb" ] || _appliedb="$_applied"
 	_foreign=0
+	_i=0
 	for _s in $(doh_sections); do
-		[ "$(uci -q get "https-dns-proxy.$_s.resolver_url")" = "$_applied" ] \
+		_want="$_appliedb"
+		[ "$_i" != "0" ] || _want="$_applied"
+		[ "$(uci -q get "https-dns-proxy.$_s.resolver_url")" = "$_want" ] \
 			|| _foreign=1
+		_i=$((_i + 1))
 	done
 	if [ "$_foreign" = "1" ]; then
 		logger -t trusttunnel "warning: the https-dns-proxy resolver_url was changed by someone else; leaving it as is"
@@ -596,6 +620,23 @@ start_doh_proxy() {
 	procd_set_param stderr 1
 	procd_close_instance
 	logger -t trusttunnel "encrypted DNS proxy listening on 127.0.0.1:$_port"
+
+	# Резервный резолвер — второй инстанс на соседнем порту. gen-lists выдаёт
+	# dnsmasq обе строки server=, и тот при отказе одного отвечает через другой,
+	# так что списочные домены не остаются без DNS. Порт — основной плюс один,
+	# отдельной настройки нет намеренно: двух способов задать одно и то же было
+	# бы на один больше, чем нужно.
+	_burl=$(rec_get network.list_doh_url_backup)
+	if [ -n "$_burl" ]; then
+		_bport=$((_port + 1))
+		procd_open_instance trusttunnel_doh_backup
+		procd_set_param command "$DOH_BIN" -a 127.0.0.1 -p "$_bport" -r "$_burl"
+		procd_set_param respawn 3600 5 0
+		procd_set_param stdout 1
+		procd_set_param stderr 1
+		procd_close_instance
+		logger -t trusttunnel "backup encrypted DNS proxy listening on 127.0.0.1:$_bport"
+	fi
 }
 
 start_service() {
@@ -804,8 +845,8 @@ change_class() {
 		# адрес и порт — аргументы команды инстанса. И то и другое procd
 		# перечитывает только при старте службы. Флаг «ко всей сети» там же:
 		# захват и возврат чужого resolver_url выполняются на старте и стопе.
-		network.list_dns|network.list_doh_url|network.list_doh_port|\
-		network.doh_network)
+		network.list_dns|network.list_doh_url|network.list_doh_url_backup|\
+		network.list_doh_port|network.doh_network)
 			printf 'restart\n' ;;
 		# Остальное уходит в client.toml, а его клиент читает один раз при
 		# запуске. endpoint.* перечислен шаблоном намеренно: в этой секции

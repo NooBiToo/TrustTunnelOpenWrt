@@ -960,6 +960,12 @@ msgstr "Этот адрес помещается в набор обхода, п�
 msgid "DoH resolver URL"
 msgstr "Адрес DoH-резолвера"
 
+msgid "Backup DoH resolver URL"
+msgstr "Резервный адрес DoH-резолвера"
+
+msgid "Optional. Used when the main resolver stops answering, so the network keeps working. Pick a different provider than the main one, otherwise both fail together. With \"Use this resolver for the whole network\" it goes to the second https-dns-proxy instance, so it applies only when the stock package has two instances; the list-only mode starts a separate proxy for it on the next port."
+msgstr "Необязательно. Включается, когда основной резолвер перестал отвечать, и сеть продолжает работать. Берите другого провайдера, чем основной, иначе откажут оба сразу. При «Применять этот резолвер ко всей сети» адрес достаётся второму экземпляру https-dns-proxy, поэтому работает, только когда в штатном пакете два экземпляра; в режиме только для списков для него поднимается отдельный прокси на следующем порту."
+
 msgid "The resolver itself. Whether it serves only the domains from your lists or the whole network is decided by the checkbox below. The query leaves encrypted, but directly — not through the tunnel. For NextDNS with your own profile use https://dns.nextdns.io/<your-id>. Requires the https-dns-proxy package; without it the list domains fall back to the provider resolver and Diagnostics says so."
 msgstr "Сам резолвер. Обслуживает он только домены из ваших списков или всю сеть — решает галочка ниже. Запрос уходит шифрованным, но напрямую, а не через туннель. Для NextDNS со своим профилем укажите https://dns.nextdns.io/<ваш-id>. Нужен пакет https-dns-proxy; без него домены из списков резолвит провайдер, и диагностика об этом скажет."
 

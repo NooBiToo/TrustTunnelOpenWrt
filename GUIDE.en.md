@@ -677,6 +677,7 @@ by hand** — they are overwritten on every start.
 | `list_dns` | `plain` | Who resolves the list domains: `plain` — ordinary DNS through the tunnel, `doh` — encrypted via a local proxy, `provider` — whatever the router already uses. `selective` only |
 | `list_resolver` | `1.1.1.1` | Resolver address for `plain` mode. Accepts `address#port` |
 | `list_doh_url` | empty | DoH resolver URL for `doh` mode, e.g. `https://dns.nextdns.io/<id>` |
+| `list_doh_url_backup` | empty | Backup DoH URL for when the main one stops answering. For list domains a second proxy is started on port `list_doh_port` + 1; with `doh_network` the URL goes to the second instance of the stock `https-dns-proxy` |
 | `list_doh_port` | `5460` | Local port the `https-dns-proxy` we start listens on. Unused when `doh_network` is set |
 | `doh_network` | `0` | Make the resolver from `list_doh_url` the DNS of the whole network, not only of the list domains: while running, the service switches the stock `https-dns-proxy` over to it and restores its settings on stop. `doh` only |
 | `intercept_dns` | `0` | Intercept client DNS: redirect port 53 to the router and block port 853. `selective` only |

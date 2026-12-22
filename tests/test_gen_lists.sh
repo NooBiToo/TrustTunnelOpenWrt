@@ -194,6 +194,25 @@ outd2="$TT_TEST_TMP/out-doh2"; mkdir -p "$outd2"
 TT_DOH_BIN="$stub_doh" sh "$GEN" "$TT_TEST_TMP/doh2.tsv" "$LISTS" "$outd2" >/dev/null
 assert_contains "$(cat "$outd2/dnsmasq.conf")" 'server=/youtube.com/127.0.0.1#5999' "doh: port comes from the setting"
 
+# Резервный DoH: dnsmasq получает ВТОРУЮ строку server= на порт основного плюс
+# один — туда init-скрипт поднимает второй инстанс. Без резервного адреса
+# строка одна, как и раньше.
+assert_eq "0" "$(grep -c '#5461$' "$outd/dnsmasq.conf")" "doh without a backup: no second resolver line"
+{ cat "$TT_TEST_TMP/doh.tsv"; printf 'network.list_doh_url_backup\thttps://dns2.example/dns-query\n'; } > "$TT_TEST_TMP/doh-bk.tsv"
+outb="$TT_TEST_TMP/out-doh-backup"; mkdir -p "$outb"
+TT_DOH_BIN="$stub_doh" sh "$GEN" "$TT_TEST_TMP/doh-bk.tsv" "$LISTS" "$outb" >/dev/null
+assert_contains "$(cat "$outb/dnsmasq.conf")" 'server=/youtube.com/127.0.0.1#5460' "doh backup: primary line stays"
+assert_contains "$(cat "$outb/dnsmasq.conf")" 'server=/youtube.com/127.0.0.1#5461' "doh backup: second resolver line"
+sed 's/^network.list_doh_port\t5460$/network.list_doh_port\t5999/' "$TT_TEST_TMP/doh-bk.tsv" > "$TT_TEST_TMP/doh-bk2.tsv"
+outb2="$TT_TEST_TMP/out-doh-backup2"; mkdir -p "$outb2"
+TT_DOH_BIN="$stub_doh" sh "$GEN" "$TT_TEST_TMP/doh-bk2.tsv" "$LISTS" "$outb2" >/dev/null
+assert_contains "$(cat "$outb2/dnsmasq.conf")" 'server=/youtube.com/127.0.0.1#6000' "doh backup: port follows the primary"
+# При захвате общего DNS строк server= нет вовсе — резервный адрес их не вернёт.
+{ cat "$TT_TEST_TMP/doh-bk.tsv"; printf 'network.doh_network\t1\n'; } > "$TT_TEST_TMP/doh-bk-net.tsv"
+outb3="$TT_TEST_TMP/out-doh-backup-net"; mkdir -p "$outb3"
+TT_DOH_BIN="$stub_doh" sh "$GEN" "$TT_TEST_TMP/doh-bk-net.tsv" "$LISTS" "$outb3" >/dev/null
+assert_eq "0" "$(grep -c '^server=' "$outb3/dnsmasq.conf")" "doh backup for the whole network: still no per-domain lines"
+
 # Главная защита: DoH выбран, но прокси НЕ установлен. Направлять dnsmasq в
 # порт, где никто не слушает, нельзя — домены из списков перестали бы
 # резолвиться молча. Ожидается откат к провайдеру и внятное предупреждение.

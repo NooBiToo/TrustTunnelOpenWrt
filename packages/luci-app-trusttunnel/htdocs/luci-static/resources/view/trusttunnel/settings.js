@@ -711,6 +711,24 @@ return view.extend({
 			return true;
 		};
 
+		// Резерв на случай, когда основной резолвер перестал отвечать. Без него
+		// отказ единственного DoH-адреса оставлял без DNS либо списочные домены,
+		// либо (при «ко всей сети») весь дом.
+		o = s.option(form.Value, 'list_doh_url_backup', _('Backup DoH resolver URL'),
+			_('Optional. Used when the main resolver stops answering, so the network keeps working. Pick a different provider than the main one, otherwise both fail together. With "Use this resolver for the whole network" it goes to the second https-dns-proxy instance, so it applies only when the stock package has two instances; the list-only mode starts a separate proxy for it on the next port.'));
+		o.depends('list_dns', 'doh');
+		o.placeholder = 'https://dns.google/dns-query';
+		o.value('https://dns.quad9.net/dns-query', 'Quad9');
+		o.value('https://cloudflare-dns.com/dns-query', 'Cloudflare');
+		o.value('https://dns.google/dns-query', 'Google');
+		o.value('https://dns.adguard-dns.com/dns-query', 'AdGuard');
+		o.validate = function(section_id, value) {
+			if (!value) return true;
+			if (!/^https:\/\/[^\s]+$/.test(value))
+				return _('Enter an https:// URL');
+			return true;
+		};
+
 		// Флаг, из-за которого разрыв «задал, а не действует» вообще закрылся.
 		// Резолвер выше обслуживал ТОЛЬКО домены из списков, а весь остальной
 		// DNS сети шёл туда, куда его направил штатный https-dns-proxy: любая

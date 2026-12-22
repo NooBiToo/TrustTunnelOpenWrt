@@ -243,7 +243,7 @@ assert_contains "$(state_lines)" "saved cfg01 https://cloudflare-dns.com/dns-que
 	"исходный URL при повторном захвате НЕ перезаписан"
 assert_contains "$(state_lines)" "applied https://dns.nextdns.io/aaaaaa" \
 	"сверочный URL обновлён на актуальный"
-assert_eq "1" "$(grep -c '^applied' "$DOH_STATE")" \
+assert_eq "1" "$(grep -c '^applied[[:space:]]' "$DOH_STATE")" \
 	"строка applied одна, а не растёт с каждым захватом"
 
 # --- Возврат ------------------------------------------------------------------
@@ -257,6 +257,23 @@ assert_eq "https://dns.google/dns-query" "$(url_of cfg02)" \
 	"второму инстансу возвращён его резолвер"
 assert_contains "$(calls)" "doh-init restart" "сервис перезапущен с прежними настройками"
 assert_eq "" "$(state_lines)" "состояние удалено"
+
+# --- Резервный резолвер -------------------------------------------------------
+# Первый инстанс получает основной URL, остальные — резервный: dnsmasq держит
+# оба server= в одном пуле, и при отказе одного отвечает второй. При возврате
+# проверка «чужой правки» сверяет каждую секцию со СВОИМ значением, иначе
+# возврат ложно счёл бы резервный адрес чужой правкой и оставил наш URL.
+reset_all
+printf 'network.list_doh_url_backup\thttps://dns.google/dns-query\n' >> "$RECORDS"
+TT_DOH_RUNNING=1 doh_takeover_apply
+assert_eq "https://dns.nextdns.io/66db2b" "$(url_of cfg01)" "резерв: первый инстанс на основном"
+assert_eq "https://dns.google/dns-query" "$(url_of cfg02)" "резерв: второй инстанс на резервном"
+assert_contains "$(state_lines)" "appliedb https://dns.google/dns-query" "резервный URL запомнен для сверки"
+: > "$TT_CALLS"
+doh_takeover_release
+assert_eq "https://cloudflare-dns.com/dns-query" "$(url_of cfg01)" "резерв: первому возвращён его резолвер"
+assert_eq "https://dns.google/dns-query" "$(url_of cfg02)" "резерв: второму возвращён его резолвер"
+assert_eq "" "$(state_lines)" "резерв: состояние удалено"
 
 # Возврат без состояния — не ошибка: stop_service вызывается и когда захвата
 # не было вовсе.

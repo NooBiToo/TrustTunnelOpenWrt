@@ -269,7 +269,11 @@ function doh_takeover_url() {
 // все: dnsmasq держит бездоменные server= в одном пуле и раскидывает запросы
 // по ним, поэтому один забытый инстанс тихо отдавал бы часть запросов чужому
 // резолверу — ровно та беда, из-за которой режим и появился.
-function doh_stray_instances(url) {
+//
+// Резервный адрес — не чужой: служба сама ставит его второму и последующим
+// инстансам (doh_takeover_apply в init-скрипте), а основной — первому. Порядок
+// сверяется тот же, поэтому резерв на первом месте считается расхождением.
+function doh_stray_instances(url, backup) {
 	let out = { total: 0, stray: 0 };
 	let listing = sh_out("uci show https-dns-proxy 2>/dev/null | " +
 		"sed -n 's/^https-dns-proxy\\.\\([^.=]*\\)=https-dns-proxy$/\\1/p'");
@@ -334,6 +338,7 @@ function routing_status() {
 	// устройства у пакета больше нет, поэтому имя из настроек здесь не
 	// участвует — интерфейс обязан показывать то, что есть в системе, а не то,
 	// что записано в конфиге.
+		let want = (out.total > 0 && length(backup)) ? backup : url;
 	let out = { device_up: false, rule: false, table: false, nft: false, device: null };
 	if (!access(RECORDS)) return out;
 	// sh_out, а не sh: вывод разбирается по точным строкам, поэтому stderr
@@ -1094,7 +1099,7 @@ return {
 					let url = first(rec, 'network.list_doh_url', '');
 					let have_bin = access('/usr/sbin/https-dns-proxy') ? true : false;
 					let applied = doh_takeover_url();
-					let inst = length(url) ? doh_stray_instances(url) : { total: 0, stray: 0 };
+					let inst = length(url) ? doh_stray_instances(url, first(rec, 'network.list_doh_url_backup', '')) : { total: 0, stray: 0 };
 
 					add('lists', 'Encrypted DNS for the whole network',
 						!length(url) ? 'fail'
