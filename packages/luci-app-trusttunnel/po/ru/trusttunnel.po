@@ -1187,3 +1187,6 @@ msgstr "Туннель заметно медленнее прямого соед
 
 msgid "The tunnel is the bottleneck: it passes less than 40% of the direct speed."
 msgstr "Узкое место — туннель: он пропускает меньше 40% от прямой скорости."
+
+msgid "did not finish in time"
+msgstr "не успела завершиться"

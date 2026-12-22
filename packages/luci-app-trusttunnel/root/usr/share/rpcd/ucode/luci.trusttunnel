@@ -97,6 +97,61 @@ function shq(s) {
 	return "'" + replace('' + s, "'", "'\\''") + "'";
 }
 
+// Медленная сетевая проверка в ФОНЕ, результат — через файл.
+//
+// Бэкенд работает внутри единственного цикла rpcd. Пока он синхронно ждёт
+// ответа сети (curl, ping, nslookup к мёртвому DNS — это секунды), встают ВСЕ
+// вызовы LuCI, включая чтение настроек: интерфейс виснет целиком, а не одна
+// страница. Измерено на стенде при мёртвом DoH: `uci get` через rpcd ждал
+// 14 секунд, пока шёл diagnose.
+//
+// Поэтому проверка уходит отдельным процессом, а вызов возвращается сразу:
+//   { pending: true }                  — ещё считается, спросить позже;
+//   { pending: false, code, out }      — свежий результат (не старше ttl секунд).
+// Результат старше ttl отбрасывается, а не отдаётся «на всякий случай»: на
+// странице диагностики устаревший ответ выглядел бы как текущий.
+//
+// key — только латиница и цифры: из него строится имя файла. Каталог создаётся
+// от root с режимом 0700 внутри OUTDIR, а не в общем для всех /tmp.
+// merge — склеивать ли stderr в вывод (как sh() против sh_out()).
+const BGDIR = OUTDIR + '/bg';
+
+// Выставляется diagnose из аргумента fresh: первый вызов страницы просит новый
+// расчёт, последующие только забирают готовый результат.
+let bg_fresh = false;
+
+function bg_run(key, cmd, ttl, merge) {
+	mkdir(OUTDIR);
+	mkdir(BGDIR);
+	chmod(BGDIR, 0700);
+	let base = BGDIR + '/' + key;
+	let st = stat(base + '.out');
+	if (!bg_fresh && st && (time() - st.mtime) < ttl)
+		return {
+			pending: false,
+			code: int(trim(readfile(base + '.code') ?? '1')),
+			out: readfile(base + '.out') ?? ''
+		};
+
+	let pid = trim(readfile(base + '.pid') ?? '');
+	if (length(pid) && access('/proc/' + pid))
+		return { pending: true };
+
+	unlink(base + '.out');
+	let script = '( ' + cmd + ' ) >' + shq(base + '.tmp') +
+		(merge ? ' 2>&1' : ' 2>/dev/null') +
+		'; echo $? >' + shq(base + '.code') +
+		'; mv ' + shq(base + '.tmp') + ' ' + shq(base + '.out') +
+		'; rm -f ' + shq(base + '.pid');
+	// Все дескрипторы фонового процесса уводятся в /dev/null: иначе он держит
+	// трубу popen открытой, и read() ниже ждал бы конца самой проверки.
+	let p = popen('sh -c ' + shq(script) + ' </dev/null >/dev/null 2>&1 & ' +
+		'echo $! > ' + shq(base + '.pid'));
+	if (p)
+		p.close();
+	return { pending: true };
+}
+
 // Непредсказуемое имя во временном каталоге плюс mode 600 сразу после
 // записи. Эти файлы пишутся от root в /tmp — каталоге с правами на запись
 // для всех — и как минимум один из вызывающих (import_config) кладёт туда
@@ -199,7 +254,7 @@ function latest_release(url, cache, installed, refresh, net) {
 		return out;
 
 	let rr = net.offline ? { code: -1, out: '' }
-	                     : sh_out('curl -fsS --max-time 15 ' + shq(url));
+	                     : sh_out('curl -fsS --connect-timeout 3 --max-time 8 ' + shq(url));
 	if (rr.code == 0) {
 		let tag = null;
 		try {
@@ -283,8 +338,9 @@ function doh_stray_instances(url, backup) {
 	for (let raw in split(trim(listing.out), '\n')) {
 		let s = trim(raw);
 		if (!length(s)) continue;
+		let want = (out.total > 0 && length(backup)) ? backup : url;
 		out.total = out.total + 1;
-		if (uciget('https-dns-proxy.' + s + '.resolver_url') != url)
+		if (uciget('https-dns-proxy.' + s + '.resolver_url') != want)
 			out.stray = out.stray + 1;
 	}
 	return out;
@@ -338,7 +394,6 @@ function routing_status() {
 	// устройства у пакета больше нет, поэтому имя из настроек здесь не
 	// участвует — интерфейс обязан показывать то, что есть в системе, а не то,
 	// что записано в конфиге.
-		let want = (out.total > 0 && length(backup)) ? backup : url;
 	let out = { device_up: false, rule: false, table: false, nft: false, device: null };
 	if (!access(RECORDS)) return out;
 	// sh_out, а не sh: вывод разбирается по точным строкам, поэтому stderr
@@ -520,8 +575,8 @@ return {
 				};
 			let url = 'https://api.ipify.org';
 			// Здесь stderr нужен как текст ошибки, поэтому sh(), а не sh_out().
-			let via = sh('curl -fsS --max-time 8 --interface ' + shq(dev) + ' ' + shq(url));
-			let direct = sh('curl -fsS --max-time 8 ' + shq(url));
+			let via = sh('curl -fsS --connect-timeout 3 --max-time 5 --interface ' + shq(dev) + ' ' + shq(url));
+			let direct = sh('curl -fsS --connect-timeout 3 --max-time 5 ' + shq(url));
 			return {
 				tunnel: via.code == 0 ? { ip: trim(via.out) } : { error: trim(via.out) || 'request failed' },
 				direct: direct.code == 0 ? { ip: trim(direct.out) } : { error: trim(direct.out) || 'request failed' }
@@ -746,7 +801,7 @@ return {
 			// а текст ошибки здесь никуда не возвращается, так что смешивать
 			// потоки нет причины, а разобрать поток предупреждений как JSON —
 			// есть риск.
-			let r = sh_out('curl -fsS --max-time 15 ' + shq(CATALOG_URL));
+			let r = sh_out('curl -fsS --connect-timeout 3 --max-time 8 ' + shq(CATALOG_URL));
 			if (r.code != 0) {
 				if (st) {
 					try {
@@ -814,8 +869,9 @@ return {
 	// написано "нет" без объяснения что делать, заставляет пользователя гадать,
 	// а именно от этого раздел и должен избавить.
 	diagnose: {
-		args: {},
-		call: function() {
+		args: { fresh: false },
+		call: function(req) {
+			bg_fresh = req.args?.fresh == true;
 			let rec = records();
 			let rs = routing_status();
 			let checks = [];
@@ -923,19 +979,41 @@ return {
 				// следующем старте. Чинить надо URL в наших настройках.
 				let owned = doh_takeover_url() != null;
 				let alive = '', dead = '';
+				// Опрос идёт ПАРАЛЛЕЛЬНО и с ограничением по времени. Бэкенд
+				// работает внутри единственного цикла rpcd: пока он ждёт мёртвый
+				// порт, встают ВСЕ вызовы LuCI, включая чтение настроек, и
+				// интерфейс виснет. Измерено на стенде при мёртвом DoH: по
+				// очереди без ограничения 5 с на каждый порт, `uci get` через
+				// rpcd ждал вместе с ними. Три секунды хватает живому резолверу
+				// на рукопожатие TLS, а общее время теперь равно одному порту.
+				//
+				// Спрашивается example.com, а НЕ домен из списков: запрос
+				// уходит наружу через проверяемый резолвер, и списочный
+				// домен заодно наполнил бы набор обхода — диагностика не
+				// должна менять то, что диагностирует.
+				let probes = [];
+				let script = '';
 				for (let entry in split(doh_marks, ' ')) {
 					let m = match(trim(entry), /^([0-9.]+)#([0-9]+)$/);
 					if (!m) continue;
-					// Спрашивается example.com, а НЕ домен из списков: запрос
-					// уходит наружу через проверяемый резолвер, и списочный
-					// домен заодно наполнил бы набор обхода — диагностика не
-					// должна менять то, что диагностирует.
-					if (sh_out('nslookup -po=' + shq(m[2]) + ' example.com ' + shq(m[1])).code == 0)
-						alive = (length(alive) ? alive + ', ' : '') + trim(entry);
-					else
-						dead = (length(dead) ? dead + ', ' : '') + trim(entry);
+					push(probes, trim(entry));
+					script += '( nslookup -timeout=3 -retry=1 -po=' + shq(m[2]) +
+						' example.com ' + shq(m[1]) + ' >/dev/null 2>&1' +
+						' && echo ' + shq('ok ' + trim(entry)) +
+						' || echo ' + shq('dead ' + trim(entry)) + ' ) & ';
 				}
-				if (length(dead))
+				let bgdoh = length(probes) ? bg_run('doh', script + 'wait', 60, false)
+				                           : { pending: false, out: '' };
+				let answers = bgdoh.out ?? '';
+				for (let entry in probes) {
+					if (index(answers, 'ok ' + entry + '\n') >= 0)
+						alive = (length(alive) ? alive + ', ' : '') + entry;
+					else
+						dead = (length(dead) ? dead + ', ' : '') + entry;
+				}
+				if (bgdoh.pending)
+					add('prereq', 'Stock https-dns-proxy service', 'pending', 'checking…', '');
+				else if (length(dead))
 					add('prereq', 'Stock https-dns-proxy service', 'fail',
 						'no answer from ' + dead,
 						owned
@@ -1143,18 +1221,24 @@ return {
 			// --- Сеть ---
 			if (length(addrs)) {
 				let h = endpoint_host(addrs[0]);
-				let p = sh_out('ping -c 2 -W 2 ' + shq(h));
-				let pr = parse_ping(h, p.out);
-				add('network', 'Endpoint reachable', pr.received > 0 ? 'ok' : 'fail',
-					pr.received > 0 ? pr.avg + ' ms average' : 'no reply from ' + h,
-					pr.received > 0 ? '' : 'Check the address, and that the router itself has internet access.');
+				let p = bg_run('ping', 'ping -c 2 -W 2 ' + shq(h), 60, false);
+				if (p.pending) {
+					add('network', 'Endpoint reachable', 'pending', 'checking…', '');
+				} else {
+					let pr = parse_ping(h, p.out);
+					add('network', 'Endpoint reachable', pr.received > 0 ? 'ok' : 'fail',
+						pr.received > 0 ? pr.avg + ' ms average' : 'no reply from ' + h,
+						pr.received > 0 ? '' : 'Check the address, and that the router itself has internet access.');
+				}
 			}
 
 			if (running && rs.device_up) {
 				let url = 'https://api.ipify.org';
-				let via = sh('curl -fsS --max-time 8 --interface ' + shq(dev) + ' ' + shq(url));
-				let direct = sh('curl -fsS --max-time 8 ' + shq(url));
-				if (via.code == 0 && direct.code == 0) {
+				let via = bg_run('via', 'curl -fsS --connect-timeout 3 --max-time 5 --interface ' + shq(dev) + ' ' + shq(url), 60, true);
+				let direct = bg_run('direct', 'curl -fsS --connect-timeout 3 --max-time 5 ' + shq(url), 60, true);
+				if (via.pending || direct.pending) {
+					add('network', 'Traffic goes through the tunnel', 'pending', 'checking…', '');
+				} else if (via.code == 0 && direct.code == 0) {
 					let same = trim(via.out) == trim(direct.out);
 					add('network', 'Traffic goes through the tunnel', same ? 'fail' : 'ok',
 						same ? 'same address both ways: ' + trim(direct.out)
@@ -1170,10 +1254,13 @@ return {
 				}
 			}
 
-			let n = { ok: 0, warn: 0, fail: 0, skip: 0 };
+			let n = { ok: 0, warn: 0, fail: 0, skip: 0, pending: 0 };
 			for (let c in checks) n[c.status] = n[c.status] + 1;
 			return {
 				checks: checks, counts: n,
+				// Пока хоть одна сетевая проверка считается в фоне, страница
+				// спрашивает снова: вердикт по неполным данным не выносится.
+				pending: n.pending > 0,
 				verdict: n.fail ? 'fail' : (n.warn ? 'warn' : 'ok')
 			};
 		}

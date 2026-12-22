@@ -4,7 +4,9 @@
 'require dom';
 'require ui';
 
-var callDiagnose = rpc.declare({ object: 'luci.trusttunnel', method: 'diagnose' });
+var callDiagnose = rpc.declare({
+	object: 'luci.trusttunnel', method: 'diagnose', params: [ 'fresh' ]
+});
 var callPing = rpc.declare({
 	object: 'luci.trusttunnel', method: 'ping', params: [ 'target' ]
 });
@@ -377,9 +379,29 @@ return view.extend({
 	handleDiagnose: function(container) {
 		dom.content(container, E('p', { 'class': 'spinning' },
 			_('Running checks — this takes a few seconds…')));
-		return callDiagnose().then(function(res) {
-			dom.content(container, this.renderDiagnose(res));
-		}.bind(this)).catch(function(e) {
+		// Сетевые проверки бэкенд считает в фоне и отвечает сразу, иначе он на
+		// секунды занимал бы весь rpcd и вместе с ним встал бы весь LuCI. Пока
+		// он говорит pending, спрашиваем снова. Предел — 30 попыток по 1,5 с:
+		// без него зависшая проверка крутила бы индикатор вечно.
+		var self = this, tries = 0;
+		function ask(fresh) {
+			return callDiagnose(fresh === true).then(function(res) {
+				if (res.pending && ++tries < 30)
+					return new Promise(function(resolve) {
+						window.setTimeout(resolve, 1500);
+					}).then(function() { return ask(false); });
+				// Не дождались: недосчитанные проверки показываем пропущенными, а
+				// не оставляем в состоянии, которого отрисовка не знает.
+				(res.checks || []).forEach(function(c) {
+					if (c.status === 'pending') {
+						c.status = 'skip';
+						c.detail = _('did not finish in time');
+					}
+				});
+				dom.content(container, self.renderDiagnose(res));
+			});
+		}
+		return ask(true).catch(function(e) {
 			// catch обязателен: без него отклонённый вызов — таймаут ubus,
 			// отказ в правах, перегруженный роутер — оставил бы страницу с
 			// надписью «идёт проверка…» навсегда. Застрявший индикатор хуже
