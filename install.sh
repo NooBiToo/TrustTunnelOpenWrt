@@ -90,6 +90,27 @@ if dnsmasq --version 2>/dev/null | grep -q 'no-nftset'; then
 	esac
 fi
 
+# --- https-dns-proxy ----------------------------------------------------------
+# Нужен только режиму «шифрованный DNS (DoH)» для доменов из списков и захвату
+# общего DNS сети. По умолчанию выбран обычный DNS, так что вопрос не «нужно ли»,
+# а «хотите ли»: установка https-dns-proxy меняет DNS всей сети — его init
+# прописывает dnsmasq noresolv и свои локальные server=. Поэтому ответ по
+# умолчанию «нет», он же при отсутствии терминала. Если пакет уже стоит, не
+# спрашиваем.
+if [ ! -x /usr/sbin/https-dns-proxy ]; then
+	say ""
+	say "https-dns-proxy is optional. It provides encrypted DNS (DNS-over-HTTPS)"
+	say "for the domains on your lists and can take over DNS for the whole"
+	say "network, which helps against DNS spoofing by some providers. Installing"
+	say "it reconfigures dnsmasq on this router."
+	printf 'Install https-dns-proxy now? [y/N] '
+	read -r answer || answer=n
+	case "$answer" in
+		y|Y) apk add https-dns-proxy || say "warning: https-dns-proxy failed to install; plain DNS stays available" ;;
+		*)   say "Skipped. You can install it later with: apk add https-dns-proxy" ;;
+	esac
+fi
+
 # --- Пакет --------------------------------------------------------------------
 say "== Fetching the latest package release"
 tmp=$(mktemp -d)
@@ -213,6 +234,19 @@ if [ "$was_running" = "1" ]; then
 	say "== Starting the service back up"
 	/etc/init.d/trusttunnel start \
 		|| say "warning: the service did not start; see 'logread -e trusttunnel'"
+fi
+
+# --- Списки -------------------------------------------------------------------
+# Без скачанных списков обход пуст: домены и подсети (например Telegram, чьи
+# клиенты ходят на IP напрямую) в правила не попадают, а первое обновление
+# наступило бы только ночью по cron. Поэтому первый раз качаем сразу.
+# update_lists при включённой службе применяет правила к ядру, а у остановленной
+# службы с enabled=1 это подняло бы blackhole-маршрут без клиента. Такой случай
+# пропускаем: службу поднимет пользователь, а списки подтянет cron.
+if [ "$was_running" = "1" ] || [ "$(uci -q get trusttunnel.main.enabled)" != "1" ]; then
+	say "== Downloading the selected lists"
+	/etc/init.d/trusttunnel update_lists \
+		|| say "warning: could not download the lists; use \"Update now\" in LuCI later"
 fi
 
 say ""
