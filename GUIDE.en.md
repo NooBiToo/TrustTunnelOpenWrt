@@ -818,6 +818,33 @@ sh -c "$(wget -O - https://raw.githubusercontent.com/NooBiToo/TrustTunnelOpenWrt
 Running the installer again updates both the package and the client
 binary. Settings in `/etc/config/trusttunnel` are left untouched.
 
+### Upgrading OpenWrt itself (Attended Sysupgrade)
+
+Upgrading the system through "Attended Sysupgrade" in LuCI or `owut` may fail
+with:
+
+```
+Error: Impossible package selection: missing (luci-app-trusttunnel, luci-i18n-trusttunnel-ru, ...)
+```
+
+This is not a package fault. The build server `sysupgrade.openwrt.org` builds
+images from the official OpenWrt repositories only, while this package comes
+from GitHub releases. It gives the same answer for any third-party package, and
+there is no way to add ours to the server. So:
+
+1. In LuCI open System → Attended Sysupgrade → Configuration and turn on
+   "Advanced mode". Then search for an update on the Overview tab: the
+   advanced options show the package list.
+2. Remove `luci-app-trusttunnel` and `luci-i18n-trusttunnel-ru` from it.
+   Remove other authors' third-party packages (such as `zapret2` or `tcping`)
+   the same way: the server does not know them either.
+3. Upgrade.
+4. After the reboot run `install.sh` again. It restores the package and the
+   client and downloads the lists. Your settings in `/etc/config/trusttunnel`
+   survive, because `sysupgrade` keeps `/etc/config` as is.
+
+With `owut`, exclude the same packages from the list before building.
+
 ---
 
 ## Uninstalling
