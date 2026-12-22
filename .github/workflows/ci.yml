@@ -63,7 +63,7 @@ jobs:
       # Обновление версии — осознанный шаг с проверкой, а не побочный эффект.
       - name: Shellcheck
         run: |
-          docker run --rm -v "$PWD:/src" -w /src koalaman/shellcheck:v0.11.0 -s sh \
+          docker run --rm -v "$PWD:/src" -w /src koalaman/shellcheck:v0.12.0 -s sh \
             install.sh \
             tests/run.sh \
             packages/luci-app-trusttunnel/root/usr/libexec/trusttunnel/records.sh \
